@@ -17,7 +17,7 @@ jobs:
         with:
             fetch-depth: 0
 
-      - name: Determine whether this is the latest stable version
+      - name: Determine which version aliases to publish
         id: latest
         shell: bash
         run: |
@@ -25,21 +25,44 @@ jobs:
 
           current="${GITHUB_REF_NAME#yesser-todo-server-v}"
 
-          newest="$(
+          # Only plain, three-part stable versions can update aliases.
+          if [[ ! "$current" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            printf 'is_latest=false\nis_major_latest=false\nis_minor_latest=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          major="${current%%.*}"
+          rest="${current#*.}"
+          minor="${rest%%.*}"
+
+          versions="$(
             git tag --list 'yesser-todo-server-v*' |
-              sed -n 's/^yesser-todo-server-v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' |
-              sort -V |
-              tail -n 1
+              sed -nE 's/^yesser-todo-server-v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$/\1/p' |
+              sort -V
           )"
 
-          echo "Current version: $current"
-          echo "Newest stable version: $newest"
+          newest="$(printf '%s\n' "$versions" | tail -n 1)"
+          newest_major="$(
+            printf '%s\n' "$versions" |
+              awk -v prefix="$major." 'index($0, prefix) == 1 { last = $0 } END { print last }'
+          )"
+          newest_minor="$(
+            printf '%s\n' "$versions" |
+              awk -v prefix="$major.$minor." 'index($0, prefix) == 1 { last = $0 } END { print last }'
+          )"
 
-          if [[ "$current" == "$newest" ]]; then
-            echo "is_latest=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "is_latest=false" >> "$GITHUB_OUTPUT"
-          fi
+          emit_flag() {
+            local name="$1" candidate="$2"
+            if [[ -n "$candidate" && "$current" == "$candidate" ]]; then
+              printf '%s=true\n' "$name" >> "$GITHUB_OUTPUT"
+            else
+              printf '%s=false\n' "$name" >> "$GITHUB_OUTPUT"
+            fi
+          }
+
+          emit_flag is_latest "$newest"
+          emit_flag is_major_latest "$newest_major"
+          emit_flag is_minor_latest "$newest_minor"
 
       - uses: docker/setup-buildx-action@v4
 
@@ -66,8 +89,8 @@ jobs:
             latest=false
           tags: |
             type=semver,pattern={{version}},value=${{ github.ref_name }},match=^yesser-todo-server-v(.*)$
-            type=semver,pattern={{major}}.{{minor}},value=${{ github.ref_name }},match=^yesser-todo-server-v(.*)$
-            type=semver,pattern={{major}},value=${{ github.ref_name }},match=^yesser-todo-server-v(.*)$
+            type=semver,pattern={{major}}.{{minor}},value=${{ github.ref_name }},match=^yesser-todo-server-v(.*)$,enable=${{ steps.latest.outputs.is_minor_latest == 'true' }}
+            type=semver,pattern={{major}},value=${{ github.ref_name }},match=^yesser-todo-server-v(.*)$,enable=${{ steps.latest.outputs.is_major_latest == 'true' }}
             type=raw,value=latest,enable=${{ steps.latest.outputs.is_latest == 'true' }}
 
       - uses: docker/build-push-action@v7
