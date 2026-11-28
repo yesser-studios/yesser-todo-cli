@@ -1,0 +1,76 @@
+name: publish-docker
+on:
+  push:
+    tags:
+      - 'yesser-todo-server-v*'
+
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Determine whether this is the latest stable version
+        id: latest
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          current="${GITHUB_REF_NAME#yesser-todo-server-v}"
+
+          newest="$(
+            git tag --list 'yesser-todo-server-v*' |
+              sed -n 's/^yesser-todo-server-v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' |
+              sort -V |
+              tail -n 1
+          )"
+
+          echo "Current version: $current"
+          echo "Newest stable version: $newest"
+
+          if [[ "$current" == "$newest" ]]; then
+            echo "is_latest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_latest=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-buildx-action@v4
+
+      # GitHub Container Registry (ghcr.io); uses the built-in token
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/login-action@v4
+        with:
+          registry: docker.io
+          username: yesseruser
+          password: ${{ secrets.DOCKER_KEY }}
+
+      - name: Generate Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: |
+            docker.io/yesseruser/yesser-todo-server
+            ghcr.io/yesser-studios/yesser-todo-server
+          flavor: |
+            latest=false
+          tags: |
+            type=semver,pattern={{version}},value=${{ github.ref_name }},match=^yesser-todo-server-v(.*)$
+            type=semver,pattern={{major}}.{{minor}},value=${{ github.ref_name }},match=^yesser-todo-server-v(.*)$
+            type=semver,pattern={{major}},value=${{ github.ref_name }},match=^yesser-todo-server-v(.*)$
+            type=raw,value=latest,enable=${{ steps.latest.outputs.is_latest == 'true' }}
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
