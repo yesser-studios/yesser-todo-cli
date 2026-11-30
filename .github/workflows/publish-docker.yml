@@ -1,0 +1,101 @@
+name: publish-docker
+on:
+  push:
+    tags:
+      - 'yesser-todo-server-v*'
+
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+            fetch-depth: 0
+
+      - name: Determine which version aliases to publish
+        id: latest
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          current="${GITHUB_REF_NAME#yesser-todo-server-v}"
+
+          # Only plain, three-part stable versions can update aliases.
+          if [[ ! "$current" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            printf 'is_latest=false\nis_major_latest=false\nis_minor_latest=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          major="${current%%.*}"
+          rest="${current#*.}"
+          minor="${rest%%.*}"
+
+          versions="$(
+            git tag --list 'yesser-todo-server-v*' |
+              sed -nE 's/^yesser-todo-server-v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$/\1/p' |
+              sort -V
+          )"
+
+          newest="$(printf '%s\n' "$versions" | tail -n 1)"
+          newest_major="$(
+            printf '%s\n' "$versions" |
+              awk -v prefix="$major." 'index($0, prefix) == 1 { last = $0 } END { print last }'
+          )"
+          newest_minor="$(
+            printf '%s\n' "$versions" |
+              awk -v prefix="$major.$minor." 'index($0, prefix) == 1 { last = $0 } END { print last }'
+          )"
+
+          emit_flag() {
+            local name="$1" candidate="$2"
+            if [[ -n "$candidate" && "$current" == "$candidate" ]]; then
+              printf '%s=true\n' "$name" >> "$GITHUB_OUTPUT"
+            else
+              printf '%s=false\n' "$name" >> "$GITHUB_OUTPUT"
+            fi
+          }
+
+          emit_flag is_latest "$newest"
+          emit_flag is_major_latest "$newest_major"
+          emit_flag is_minor_latest "$newest_minor"
+
+      - uses: docker/setup-buildx-action@v4
+
+      # GitHub Container Registry (ghcr.io); uses the built-in token
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/login-action@v4
+        with:
+          registry: docker.io
+          username: yesseruser
+          password: ${{ secrets.DOCKER_KEY }}
+
+      - name: Generate Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: |
+            docker.io/yesseruser/yesser-todo-server
+            ghcr.io/yesser-studios/yesser-todo-server
+          flavor: |
+            latest=false
+          tags: |
+            type=semver,pattern={{version}},value=${{ github.ref_name }},match=^yesser-todo-server-v(.*)$
+            type=semver,pattern={{major}}.{{minor}},value=${{ github.ref_name }},match=^yesser-todo-server-v(.*)$,enable=${{ steps.latest.outputs.is_minor_latest == 'true' }}
+            type=semver,pattern={{major}},value=${{ github.ref_name }},match=^yesser-todo-server-v(.*)$,enable=${{ steps.latest.outputs.is_major_latest == 'true' }}
+            type=raw,value=latest,enable=${{ steps.latest.outputs.is_latest == 'true' }}
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
